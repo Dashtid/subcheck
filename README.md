@@ -5,18 +5,19 @@
 [![Python](https://img.shields.io/pypi/pyversions/subcheck)](https://pypi.org/project/subcheck/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Decode a GitHub Actions **OIDC token's claims** and check them against an expected-claims
-policy — so a workflow fails *before* an over-broad cloud trust policy lets the wrong branch,
-workflow, or trigger assume your role.
+Stops a GitHub Actions job whose cloud sign-in token is not the one you expect.
 
-*Named for the claim that decides everything — `sub`. A focused sibling of
-[subvectors](https://github.com/Dashtid/subvectors), the conformance test-vector suite (an "answer
-key") that grades whether those trust conditions are well-formed, matching, and safe.*
+A GitHub Actions job can sign in to AWS, Azure or Google Cloud with a short-lived OIDC token instead
+of a stored secret. The cloud's trust policy decides which tokens get in, and a policy that is too
+loose lets in the wrong branch, workflow or trigger. subcheck reads the token inside the job,
+compares its claims with the ones you list in a small policy file, and fails the job when they
+differ. Run it before the step that signs in to the cloud.
 
-> Status: finished. **Archived 2026-11-26:** the repository is read-only and no further work is
-> planned. 0.5.3 is the final release: it stays installable from PyPI, and the Action keeps working
-> at the commit pinned below. Two known bugs stay open, and both fail closed (the gate exits
-> non-zero instead of passing); [`BACKLOG.md`](BACKLOG.md) has them.
+It catches a job wired to the wrong branch or trigger. It does not read the cloud's trust policy, and
+someone who can edit the workflow can remove the step, so the trust policy still has to be tight.
+
+In this run a pull request started the job, and two claims stop it: `sub` says `pull_request`, and
+`environment`, which the policy requires, is missing:
 
 ```text
 $ subcheck --claims examples/claims-pull-request.json --policy examples/policy.json
@@ -34,41 +35,32 @@ Notes:
   [i] sub is pinned by name; when this repo adopts the immutable format the sub becomes 'owner@id/repo@id:...' and this pattern stops matching - pin repository_id / repository_owner_id to stay durable. Adoption is automatic for repos created, renamed, or transferred after 2026-07-15, but any repo can be switched on sooner via the org-level or repo-level immutable-subject setting, so do not infer the format from the repo's age.
 ```
 
-Notes are advisory and never change the verdict. Exit code is non-zero on any finding, so the
-command drops straight into a CI step as a gate:
+The exit code is non-zero when a claim fails or a required one is missing, so the command works as a
+gate in a CI step. Notes never change the result.
 
-| code | meaning |
-|------|---------|
-| `0`  | every rule passed |
-| `1`  | at least one claim FAILed or was required-but-MISSING - the gate caught something |
-| `2`  | bad input: the token, the claims file or the policy could not be read as what it claims to be |
-
-The `1` / `2` split matters in CI. A malformed policy or a claims file that is not a JSON object
-exits `2`, so it reads as "fix your config", never as "the gate caught something".
+> **Finished.** 0.5.3 is the final release. It stays on [PyPI](https://pypi.org/project/subcheck/),
+> and the Action keeps working at the commit pinned [below](#in-a-workflow). Two known bugs stay
+> open, and both stop the job rather than let it through; [BACKLOG.md](BACKLOG.md) describes them.
 
 ## Why
 
-GitHub Actions can authenticate to AWS/Azure/GCP with a short-lived **OIDC token** instead of a
-long-lived secret. The cloud side (e.g. an AWS IAM role's trust policy) decides *which* tokens
-may assume the role by matching claims — above all `sub`
-(`repo:org/repo:ref:refs/heads/main`, `...:environment:production`, `...:pull_request`, …).
+The cloud checks the token's claims, above all `sub`, which looks like
+`repo:org/repo:ref:refs/heads/main`, `repo:org/repo:environment:production` or
+`repo:org/repo:pull_request`. The classic mistake is a trust policy that accepts a wildcard, such as
+`repo:org/*`, or checks nothing beyond the audience (`aud`). Either one lets a job you never meant
+to trust assume a privileged role.
 
-The classic mistake is a trust condition that's too loose — a wildcard `sub`, a missing
-condition, or `...:sub` allowed for `repo:org/*` — so a token minted by something you never
-intended can assume a privileged role. This tool pins down exactly which claims you *expect* and
-flags the moment a token doesn't match.
+> **Who can mint a token you did not mean to trust.** Not a fork's pull request: for `pull_request`
+> runs from a fork GitHub downgrades `id-token: write` and does not inject
+> `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, so a fork cannot obtain a token for the upstream repo, unless a
+> private or internal repository has "Send write tokens to workflows from pull requests" switched on.
+> These can: anyone who can push or create a branch (a wildcard `sub` then covers that branch), a
+> `pull_request_target` or `workflow_run` job that checks out untrusted code, and a compromised
+> third-party action inside a job that is already trusted.
 
-> **Who can actually mint such a token.** Not a fork's pull request: for `pull_request` runs from
-> a fork GitHub downgrades `id-token: write` and never injects
-> `ACTIONS_ID_TOKEN_REQUEST_TOKEN`, so a fork cannot obtain a token for the upstream repo. The
-> real paths are anyone with push/branch-create access (a wildcard `sub` then covers their
-> branch), `pull_request_target` or `workflow_run` jobs that check out untrusted code, and a
-> compromised third-party action running inside an already-trusted job.
-
-It's the small, focused sibling of **[subvectors](https://github.com/Dashtid/subvectors)** — the
-conformance test-vector suite that grades whether a cloud trust *condition* is well-formed,
-matches, and is safe. This one works the other end: it inspects a single *token* against a policy
-you write — nothing to configure, no cloud account, no network.
+subcheck needs no cloud account and no network access of its own. Its sibling
+[subvectors](https://github.com/Dashtid/subvectors) covers the cloud side: test cases for the
+scanners that judge the cloud's rules.
 
 ## Install
 
@@ -77,6 +69,8 @@ pip install subcheck
 # or from a clone:
 pip install -e ".[dev]"
 ```
+
+Needs Python 3.10 or newer.
 
 Or skip installing entirely and use the GitHub Action — see [In a workflow](#in-a-workflow).
 
@@ -92,12 +86,18 @@ Validate against a policy and gate on the result:
 
 ```bash
 subcheck --token "$TOKEN" --policy .github/oidc-policy.yaml
-echo $?     # 0 = all matched, 1 = a claim didn't match, 2 = usage/parse error
+echo $?
 ```
 
-Only an *absent* `--policy` means decode-only. `--policy ""` - what an unset variable expands to -
-exits `2`, and so does the Action when its `policy` input is empty, so a gate whose policy path
-went missing fails instead of turning into a decode.
+| code | meaning |
+|------|---------|
+| `0`  | every rule passed |
+| `1`  | at least one claim FAILed or was required-but-MISSING - the gate caught something |
+| `2`  | bad input: the token, the claims file or the policy could not be read as what it claims to be |
+
+Only an *absent* `--policy` means decode-only. An empty one (`--policy ""`, which is what an unset
+variable turns into) exits `2`, and so does the Action when its `policy` input is empty. A gate that
+has lost its policy path therefore fails instead of only decoding the token.
 
 Inputs (choose one): `--token <jwt>` (`-` for stdin), `--token-file <path>`, or
 `--claims <decoded-claims.json>`. Output: `--format text` (default) or `json`.
@@ -105,10 +105,9 @@ Inputs (choose one): `--token <jwt>` (`-` for stdin), `--token-file <path>`, or
 > Prefer `--token -` (stdin) or `--token-file` over passing the JWT as an argument — a token on the
 > command line leaks into the process list and shell history.
 >
-> **Scope (and honesty):** this **decodes** the token payload for inspection — it does **not
-> verify the signature**. Verifying the signature and issuer against GitHub's JWKS is the cloud
-> provider's job at role-assumption time. Use this to catch misconfigured *expectations* early,
-> not as an authentication control.
+> **Scope:** this **decodes** the token payload for inspection; it does **not verify the
+> signature**. The cloud provider checks it against GitHub's public keys (JWKS) when the job assumes
+> the role. Use subcheck to catch a misconfigured job early, not as an authentication control.
 
 ## Policy
 
@@ -139,6 +138,12 @@ claims:
   repository_owner: acme
   ref: [refs/heads/main, refs/heads/release]
 ```
+
+A policy that would check less than it says is refused (exit `2`): an operator without a value, a
+pattern that every value matches, or a key written twice.
+
+<details>
+<summary>The exact rules</summary>
 
 **Every operator needs a value, and every rule needs an operator unless it asks only for presence
 with `required: true`.** `equals:` with nothing after it is YAML for `null`, and a null operator is
@@ -183,6 +188,8 @@ without a word and leave a presence check. A key repeated at any level - the top
 that overrides one merged in with YAML's `<<` is not a repeat, but `<<` is a key like any other:
 merge several mappings with one `<<: [*a, *b]`, not with a second `<<`. Those mappings may not
 both supply a key, either - YAML would keep the first one's rule and drop the other without a word.
+
+</details>
 
 **Matching notes:** `matches` uses `re.search`, so it is *not* anchored — `matches: pull_request`
 matches that substring anywhere in the value. Anchor with `^…$` when you mean the whole claim (the
@@ -349,14 +356,6 @@ bandit -r src      # security lint
 
 The repository is archived and takes no issues or pull requests. The code is MIT-licensed, so a
 fork can take it further; [CONTRIBUTING.md](CONTRIBUTING.md) has the setup.
-
-## Related tools
-
-- **[subvectors](https://github.com/Dashtid/subvectors)** — the sibling project, working the other
-  end of the same trust boundary. subcheck checks the token a job *received* against your expected
-  claims; subvectors is the *cloud side* — a cited, versioned suite of conformance test vectors
-  answering "does subject S satisfy trust condition C, and is C safe?" across AWS IAM, Azure FIC,
-  and GCP WIF. subvectors grades the trust *rules*; subcheck asserts the *token*.
 
 ## License
 

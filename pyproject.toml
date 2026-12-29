@@ -31,11 +31,13 @@ dependencies = ["PyYAML>=6.0"]
 # deliberately - never because upstream released. Bump = re-derive the fixture.
 # The marker keeps the py3.10 leg installable (subvectors needs >=3.11); the
 # provenance test importorskips there.
+# types-PyYAML is pinned EXACTLY too: 6.0.12.20261229 narrows the return type of
+# Composer.compose_node, and mypy then rejects the override in policy.py.
 dev = [
     "pytest>=7",
     "pytest-cov>=4",
     "mypy>=1.8",
-    "types-PyYAML>=6",
+    "types-PyYAML==6.0.12.20261122",
     "ruff>=0.4",
     "bandit>=1.7",
     'subvectors==0.6.0; python_version >= "3.11"',
